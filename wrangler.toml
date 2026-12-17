@@ -1,0 +1,13 @@
+name = "voice-connector"
+main = "src/index.js"
+compatibility_date = "2026-10-01"
+workers_dev = true
+
+# Runs the cloud browser one job at a time and keeps the scheduled texts.
+[[durable_objects.bindings]]
+name = "VOICE"
+class_name = "Voice"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["Voice"]
