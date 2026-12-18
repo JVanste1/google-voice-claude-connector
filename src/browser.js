@@ -15,7 +15,9 @@ async function startKernel(env) {
   const headers = { Authorization: 'Bearer ' + env.KERNEL_API_KEY.trim(), 'Content-Type': 'application/json' };
   const r = await fetch(KERNEL + '/browsers', {
     method: 'POST', headers,
-    body: JSON.stringify({ profile: { name: (env.KERNEL_PROFILE || 'google-voice').trim(), save_changes: true }, stealth: true, timeout_seconds: 60 })
+    body: JSON.stringify({ profile: { name: (env.KERNEL_PROFILE || 'google-voice').trim(), save_changes: true }, stealth: true, timeout_seconds: 60,
+      // Chrome's own pages (settings, saved passwords, DevTools) and Chrome sign-in/sync are blocked.
+      chrome_policy: { URLBlocklist: ['chrome://*', 'chrome-untrusted://*', 'devtools://*', 'view-source:*'], BrowserSignin: 0, SyncDisabled: true } })
   });
   const b = await r.json().catch(() => ({}));
   if (!b.cdp_ws_url) throw new Error('Kernel would not start a browser (HTTP ' + r.status + '): ' + String(b.message || b.error?.message || 'no reason given').slice(0, 200));
@@ -80,6 +82,8 @@ async function openCdp(connectUrl) {
 // Gmail, Drive, myaccount.google.com and Google Account settings pages are refused.
 const ACCOUNTS_OK = /^\/(ServiceLogin|v3\/signin|signin|CheckCookie|AccountChooser|ListAccounts|RotateCookies|RotateCookiesPage|SetSID|accounts\/SetSID|InteractiveLogin|CheckConnection|_\/)/;
 const ALLOWED_HOSTS = ['voice.google.com', 'ogs.google.com', 'apis.google.com', 'clients5.google.com', 'clients6.google.com'];
+// The connector itself only opens https addresses on the Voice list.
+export function allowedNav(url) { return /^https:\/\//.test(url) && allowed(url); }
 export function allowed(url) {
   if (/^(about:|data:|blob:)/.test(url)) return true;
   let u;
@@ -112,7 +116,7 @@ export async function withVoicePage(env, fn) {
     if (has(env.TIME_ZONE)) await cdp.send('Emulation.setTimezoneOverride', { timezoneId: env.TIME_ZONE.trim() }, sessionId);
     return await fn({
       sleep,
-      navigate: url => cdp.send('Page.navigate', { url }, sessionId),
+      navigate: url => allowedNav(url) ? cdp.send('Page.navigate', { url }, sessionId) : Promise.resolve({ errorText: 'REFUSED_BY_CONNECTOR' }),
       insertText: text => cdp.send('Input.insertText', { text }, sessionId),
       async evaluate(expression) {
         const x = await cdp.send('Runtime.evaluate', { expression, returnByValue: true, awaitPromise: true }, sessionId);

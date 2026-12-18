@@ -10,6 +10,7 @@ You run your own copy on your own accounts. No email access is needed.
 
 - **This is not made or approved by Google.** It works the Voice website with an automated browser. Google may not allow that and could limit or suspend your account. Use it only for normal personal texting, never for bulk messages.
 - **Your cloud browser service keeps your Google sign-in** in a saved browser profile, so it can open Voice without you. The connector refuses to open other Google pages, such as Gmail, Drive and your Google Account settings, but that limit is in this code. Anyone who gets into your cloud browser account could use the sign-in itself, so protect that account well (signing up with your Google account works).
+- **Chrome's own pages and Chrome sign-in/sync are blocked in the Kernel browser** (settings, saved passwords, DevTools). These Chrome rules don't apply with Browserbase, but the connector still refuses to open any address that isn't https and on its Voice list.
 - **Your connector address is a password.** Anyone who has it can read and send your texts.
 - It depends on how the Voice website looks today. If Google changes the page, it may stop working until the code is updated.
 
