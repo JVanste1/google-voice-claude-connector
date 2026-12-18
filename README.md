@@ -1,6 +1,6 @@
 # Google Voice connector for Claude
 
-> **New (December 2026).** Reading texts and practice sends were tested; a real send hasn't been tested in this version yet.
+> **New (December 2026).** Reading texts and practice sends were tested; a real send hasn't been tested in this version yet. Group texts are newer still and have not been tried with a real browser in this version.
 
 Lets Claude read, send and schedule your Google Voice texts, from the desktop app, the web or your phone. Scheduled texts go out even when your computer is off.
 
@@ -60,15 +60,26 @@ To test it, ask Claude: *"List my recent Google Voice conversations."*
 | `send_reply` | Reply in an existing conversation |
 | `send_new_text` | Text any US number |
 | `schedule_text` | Send a text later |
+| `read_group_conversation`, `send_group_text`, `schedule_group_text` | Read, send or schedule in a group text (see below) |
 | `save_contact`, `list_contacts`, `delete_contact` | Remember names and numbers |
 | `list_scheduled`, `cancel_scheduled` | See or cancel scheduled texts |
 | `sent_log` | Results of scheduled texts |
 
 Give Claude someone's name and number once (*"Remember Sam is 555-555-0123"*) and you can use just the name after that. These contacts are kept by the connector; your Google contacts are not changed.
 
-`send_reply` and `send_new_text` accept `dryRun`, which fills everything in without pressing Send.
+`send_reply`, `send_new_text` and `send_group_text` accept `dryRun`, which fills everything in without pressing Send.
 
-**Not supported:** group texts, short codes (such as 5-digit bank numbers), pictures, voicemail and calls. Opening a conversation may mark it as read.
+### Group texts
+
+Group texts work only in groups that **already exist** in Google Voice; the connector can't start a new group. It also can't list your groups (the cloud browser doesn't show them in a way it can pick from), so you tell Claude which group by its **group id**:
+
+1. Open [voice.google.com](https://voice.google.com) in your own browser and click the group conversation.
+2. Look at the address bar. It ends with something like `?itemId=g.Group%20Message.Xy12AbCdEfGhIjKlMnOpQr`.
+3. Give Claude either that whole address, or just the id: `g.Group Message.Xy12AbCdEfGhIjKlMnOpQr` (`%20` is a space).
+
+The id stays the same, so you can keep it somewhere handy. Scheduled group texts appear in `list_scheduled`, `cancel_scheduled` and `sent_log` like other scheduled texts.
+
+**Not supported:** starting new group texts, short codes (such as 5-digit bank numbers), pictures, voicemail and calls. Opening a conversation may mark it as read.
 
 ## Fixing problems
 

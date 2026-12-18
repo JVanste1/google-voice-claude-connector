@@ -94,7 +94,7 @@ async function openByName(drv, name) {
   if (!hits.length) throw new Error('no recent conversation named "' + name + '". Use the exact name from list_conversations, or the phone number.');
   if (hits.length > 1) throw new Error('more than one conversation is named "' + name + '". Use the phone number.');
   await drv.evaluate(`document.querySelectorAll('gv-message-thread-list-item')[${hits[0].i}].querySelector('[role="button"]').click(), true`);
-  const ten = await waitFor(drv, `(decodeURIComponent(location.href).match(/itemId=t\\.\\+1(\\d{10})(?!\\d)/) || [])[1]`, 'a 1-to-1 conversation to open (group texts are not supported)', 10000);
+  const ten = await waitFor(drv, `(decodeURIComponent(location.href).match(/itemId=t\\.\\+1(\\d{10})(?!\\d)/) || [])[1]`, 'a 1-to-1 conversation to open (for a group, use its group id)', 10000);
   return openConversation(drv, ten);
 }
 
@@ -107,6 +107,12 @@ const READ_JS = `(() => [...document.querySelectorAll('gv-message-item')].map(el
 export async function readConversation(drv, who, limit = 30) {
   const isNumber = /^[\d\s()+.-]+$/.test(String(who ?? ''));
   const { pretty } = isNumber ? await openConversation(drv, who) : await openByName(drv, who);
+  const msgs = await readMessages(drv, limit);
+  return { number: pretty, count: msgs.length, messages: msgs };
+}
+
+// Reads the open conversation, scrolling up for older texts until it has `limit` of them.
+async function readMessages(drv, limit) {
   let msgs = await drv.evaluate(READ_JS);
   for (let i = 0; i < 4 && msgs.length < limit; i++) { // scroll up to load older texts
     await drv.evaluate(`(() => { let e = document.querySelector('gv-message-item');
@@ -117,7 +123,39 @@ export async function readConversation(drv, who, limit = 30) {
     if (more.length <= msgs.length) break;
     msgs = more;
   }
-  return { number: pretty, count: Math.min(limit, msgs.length), messages: msgs.slice(-limit) };
+  return msgs.slice(-limit);
+}
+
+// ---------- groups ----------
+
+// Groups are opened by their Voice id, e.g. "g.Group Message.Xy12AbCdEfGhIjKlMnOpQr"
+// (the itemId in the Voice address bar). Accepts the id or a whole Voice URL.
+export function groupId(raw) {
+  let s = String(raw ?? '').trim();
+  const m = s.match(/[?&]itemId=([^&#]+)/);
+  if (m) s = decodeURIComponent(m[1].replace(/\+/g, ' '));
+  if (!/^g\.Group Message\.[A-Za-z0-9_-]{8,}$/.test(s)) throw new Error('group must look like "g.Group Message.XXXX" (the itemId in the Voice address bar while the group is open), or be that whole address');
+  return s;
+}
+
+// Opens an existing group conversation and returns its id and the names Voice shows for it.
+async function openGroup(drv, raw) {
+  const gid = groupId(raw);
+  await drv.navigate('https://voice.google.com/u/0/messages?itemId=' + encodeURIComponent(gid));
+  await waitSignedIn(drv, 'gv-message-item', 'the group conversation to load (is the group id right?)', 30000);
+  await drv.sleep(1500);
+  const open = await drv.evaluate(`decodeURIComponent(location.href.replace(/\\+/g, ' ')).includes(${q(gid)})`);
+  if (!open) throw new Error('Voice did not open that group');
+  const header = await drv.evaluate(`(() => { const d = document.querySelector('gv-thread-details');
+    const t = (d ? d.innerText : '').replace(/[\\u200e\\u200f\\u202a-\\u202e]/g, '').split('\\n').map(s => s.trim()).filter(Boolean);
+    const i = t.findIndex(s => /^Group message$/i.test(s)); return i > 0 ? t[i - 1] : (t[0] || ''); })()`);
+  return { gid, header: String(header ?? '').slice(0, 200) };
+}
+
+export async function readGroupConversation(drv, raw, limit = 30) {
+  const { gid, header } = await openGroup(drv, raw);
+  const msgs = await readMessages(drv, limit);
+  return { group: gid, members: header, count: msgs.length, messages: msgs };
 }
 
 // ---------- sending ----------
@@ -185,4 +223,11 @@ export async function sendNewText(drv, number, text, { dryRun = false } = {}) {
     return !!(box && box.offsetParent && chosen);
   })()`, 'the message box after choosing the number');
   return typeAndSend(drv, pretty, text, dryRun);
+}
+
+// Send in a group conversation that already exists (everyone in it gets the text).
+export async function sendGroupText(drv, raw, text, { dryRun = false } = {}) {
+  text = checkText(text);
+  const { gid, header } = await openGroup(drv, raw);
+  return { group: gid, ...await typeAndSend(drv, header, text, dryRun) };
 }

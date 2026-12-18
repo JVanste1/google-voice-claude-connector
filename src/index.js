@@ -2,7 +2,7 @@
 // Address: https://<worker>/mcp/<PATH_KEY>. Anyone with that address can send texts as you, so keep it secret.
 import { DurableObject } from 'cloudflare:workers';
 import { withVoicePage } from './browser.js';
-import { checkText, formatNumber, listConversations, openConversation, readConversation, sendNewText, sendReply } from './voice-ui.js';
+import { checkText, formatNumber, groupId, listConversations, openConversation, readConversation, readGroupConversation, sendGroupText, sendNewText, sendReply } from './voice-ui.js';
 import { INSTRUCTIONS, TOOLS } from './tools.js';
 
 const asText = value => ({ type: 'text', text: typeof value === 'string' ? value : JSON.stringify(value, null, 2) });
@@ -41,10 +41,16 @@ export class Voice extends DurableObject {
       }
       case 'send_reply': return this.send(sendReply, a);
       case 'send_new_text': return this.send(sendNewText, a);
+      case 'read_group_conversation': {
+        const group = groupId(a.group);
+        return [asText(await this.browse(d => readGroupConversation(d, group, a.limit || 30)))];
+      }
+      case 'send_group_text': return this.sendGroup(a);
       case 'save_contact': return [asText(await this.saveContact(a))];
       case 'list_contacts': return [asText(await this.contacts())];
       case 'delete_contact': return [asText(await this.deleteContact(a.name))];
       case 'schedule_text': return [asText(await this.schedule(a))];
+      case 'schedule_group_text': return [asText(await this.scheduleGroup(a))];
       case 'list_scheduled': return [asText({ timeZone: this.env.TIME_ZONE, scheduled: (await this.jobs()).map(j => this.show(j)) })];
       case 'cancel_scheduled': return [asText(await this.cancel(a.id))];
       case 'sent_log': return [asText(await this.log())];
@@ -58,6 +64,16 @@ export class Voice extends DurableObject {
     return this.browse(async d => {
       const result = { name, ...await how(d, number, a.text, { dryRun: !!a.dryRun }) };
       // The text is already out: a failed screenshot must not look like a failed send.
+      const shot = await d.screenshot().catch(() => null);
+      return shot ? [asText(result), asImage(shot)] : [asText(result)];
+    });
+  }
+
+  async sendGroup(a) {
+    const group = groupId(a.group); // fail before spending browser time
+    checkText(a.text);
+    return this.browse(async d => {
+      const result = await sendGroupText(d, group, a.text, { dryRun: !!a.dryRun });
       const shot = await d.screenshot().catch(() => null);
       return shot ? [asText(result), asImage(shot)] : [asText(result)];
     });
@@ -104,15 +120,34 @@ export class Voice extends DurableObject {
   }
   async log() { return (await this.ctx.storage.get('log')) || []; }
   local(ms) { return new Date(ms).toLocaleString('en-US', { timeZone: this.env.TIME_ZONE || 'UTC', dateStyle: 'full', timeStyle: 'short' }); }
-  show(j) { return { id: j.id, name: j.name, to: j.to, text: j.text, sendAt: this.local(j.at) }; }
+  // Jobs are type 'text' (to a number; older jobs have no type) or 'group' (to a group id).
+  show(j) {
+    const where = j.type === 'group' ? { group: j.group } : { to: j.to };
+    return { id: j.id, type: j.type || 'text', name: j.name, ...where, text: j.text, sendAt: this.local(j.at) };
+  }
+
+  sendTime(sendAt) {
+    const at = Date.parse(sendAt);
+    if (isNaN(at) || !/(Z|[+-]\d\d:?\d\d)$/i.test(String(sendAt).trim())) throw new Error('sendAt must be an ISO date-time with a UTC offset, e.g. 2030-01-15T09:00:00-05:00');
+    if (at < Date.now() - 60000) throw new Error('sendAt is in the past');
+    return at;
+  }
 
   async schedule(a) {
     const { name, number } = await this.person(a.to);
     const text = checkText(a.text);
-    const at = Date.parse(a.sendAt);
-    if (isNaN(at) || !/(Z|[+-]\d\d:?\d\d)$/i.test(String(a.sendAt).trim())) throw new Error('sendAt must be an ISO date-time with a UTC offset, e.g. 2030-01-15T09:00:00-05:00');
-    if (at < Date.now() - 60000) throw new Error('sendAt is in the past');
-    const job = { id: crypto.randomUUID().slice(0, 8), name, to: number, text, at };
+    return this.addJob({ type: 'text', name, to: number, text, at: this.sendTime(a.sendAt) });
+  }
+
+  async scheduleGroup(a) {
+    const group = groupId(a.group);
+    const text = checkText(a.text);
+    const name = String(a.name ?? '').replace(/\s+/g, ' ').trim().slice(0, 100) || 'Group';
+    return this.addJob({ type: 'group', name, group, text, at: this.sendTime(a.sendAt) });
+  }
+
+  async addJob(fields) {
+    const job = { id: crypto.randomUUID().slice(0, 8), ...fields };
     await this.ctx.storage.put('job:' + job.id, job);
     await this.arm();
     return this.show(job);
@@ -136,14 +171,16 @@ export class Voice extends DurableObject {
       const key = 'job:' + id;
       const job = await this.ctx.storage.get(key); // may have been cancelled meanwhile
       if (!job || job.at > Date.now()) continue;
-      const entry = { id, name: job.name, to: job.to, text: job.text };
+      const { sendAt, ...entry } = this.show(job);
       if (job.sending) {
         // A previous run was cut off partway. Never send twice: report it instead.
         entry.unknown = 'Interrupted while sending. Read the conversation to see if it went out.';
       } else {
         await this.ctx.storage.put(key, { ...job, sending: true });
         try {
-          const r = await this.browse(d => sendNewText(d, job.to, job.text));
+          const r = await this.browse(d => job.type === 'group'
+            ? sendGroupText(d, job.group, job.text)
+            : sendNewText(d, job.to, job.text));
           entry.sent = true;
           entry.confirmedOnPage = r.confirmedOnPage;
         } catch (e) {
@@ -170,7 +207,7 @@ async function handleRpc(msg, env) {
       return ok(id, {
         protocolVersion: params?.protocolVersion || '2025-06-18',
         capabilities: { tools: {} },
-        serverInfo: { name: 'google-voice-connector', version: '1.0.0' },
+        serverInfo: { name: 'google-voice-connector', version: '1.1.0' },
         instructions: INSTRUCTIONS
       });
     case 'ping': return ok(id, {});
